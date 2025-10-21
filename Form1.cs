@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using System.Speech.Recognition;
 using System.Text;
@@ -92,7 +93,9 @@ namespace PushtoTalk2
 
 
         //---------------------------------------------------------
-        SpeechRecognitionEngine oEscucha = new SpeechRecognitionEngine();
+        SpeechRecognitionEngine oEscucha;
+        bool speechRecognitionReady = false;
+        CultureInfo speechRecognitionCulture = CultureInfo.InvariantCulture;
         int good = 0;
         int wrong = 0;
         int time = 0;
@@ -166,6 +169,8 @@ namespace PushtoTalk2
             MXP.Ctlcontrols.play();
             MXP.Visible = false;
 
+
+            InitializeSpeechRecognition();
 
             closewordspanel.Enabled = false;
             tacticwordspanel.Enabled = false;
@@ -847,72 +852,295 @@ namespace PushtoTalk2
         }
 
         // RECONOCIMIENTO DE VOZ-------------------------------
+        private void InitializeSpeechRecognition()
+        {
+            try
+            {
+                var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
+
+                if (recognizers.Count == 0)
+                {
+                    MessageBox.Show("No se encontró un motor de reconocimiento de voz instalado. Instale el paquete de idioma correspondiente en Windows para poder usar esta función.", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Voz.Visible = false;
+                    panel1.Visible = false;
+                    panel1.Enabled = false;
+                    return;
+                }
+
+                RecognizerInfo recognizerInfo = recognizers
+                    .FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase))
+                    ?? recognizers
+                        .FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase))
+                    ?? recognizers.First();
+
+                oEscucha = new SpeechRecognitionEngine(recognizerInfo);
+                oEscucha.SpeechRecognized += Deteccion;
+
+                speechRecognitionCulture = recognizerInfo.Culture;
+                speechRecognitionReady = true;
+
+                panel1.Visible = true;
+                panel1.Enabled = true;
+                Voz.Visible = true;
+                Voz.Checked = true;
+            }
+            catch (Exception)
+            {
+                speechRecognitionReady = false;
+                panel1.Visible = false;
+                panel1.Enabled = false;
+                Voz.Visible = false;
+                MessageBox.Show("No se pudo inicializar el reconocimiento de voz. Verifique la configuración de audio del sistema.", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private Grammar BuildCloseControlGrammar()
+        {
+            GrammarBuilder builder = new GrammarBuilder { Culture = speechRecognitionCulture };
+
+            Choices commitChoices = new Choices(
+                new SemanticResultValue("id", "ID"),
+                new SemanticResultValue("identifique", "ID"),
+                new SemanticResultValue("kill", "KILL"),
+                new SemanticResultValue("destruya", "KILL")
+            );
+            builder.Append(new SemanticResultKey("commit", commitChoices));
+
+            Choices sideChoices = new Choices(
+                new SemanticResultValue("left", "LEFT"),
+                new SemanticResultValue("izquierda", "LEFT"),
+                new SemanticResultValue("right", "RIGHT"),
+                new SemanticResultValue("derecha", "RIGHT")
+            );
+            builder.Append(new SemanticResultKey("side", sideChoices));
+
+            builder.Append(new SemanticResultKey("bearing1", CreateDigitChoices()));
+            builder.Append(new SemanticResultKey("bearing2", CreateDigitChoices()));
+            builder.Append(new SemanticResultKey("bearing3", CreateDigitChoices()));
+
+            Choices angelsChoices = new Choices(
+                new SemanticResultValue("angels", "ANGELS"),
+                new SemanticResultValue("angeles", "ANGELS"),
+                new SemanticResultValue("ángeles", "ANGELS")
+            );
+            builder.Append(new SemanticResultKey("angels", angelsChoices));
+
+            builder.Append(new SemanticResultKey("altitude1", CreateDigitChoices()));
+            builder.Append(new SemanticResultKey("altitude2", CreateDigitChoices()));
+
+            Choices techniqueChoices = new Choices();
+            techniqueChoices.Add(CreateSemanticPhrase("cut off", "CUT OFF"));
+            techniqueChoices.Add(CreateSemanticPhrase("cut-off", "CUT OFF"));
+            techniqueChoices.Add(CreateSemanticPhrase("cutoff", "CUT OFF"));
+            techniqueChoices.Add(CreateSemanticPhrase("corte", "CUT OFF"));
+            techniqueChoices.Add(CreateSemanticPhrase("corte total", "CUT OFF"));
+            techniqueChoices.Add(CreateSemanticPhrase("stern", "STERN"));
+            techniqueChoices.Add(CreateSemanticPhrase("cola", "STERN"));
+            techniqueChoices.Add(CreateSemanticPhrase("retaguardia", "STERN"));
+            builder.Append(new SemanticResultKey("technique", techniqueChoices));
+
+            return new Grammar(builder) { Name = "CloseControl" };
+        }
+
+        private Choices CreateDigitChoices()
+        {
+            Choices digits = new Choices();
+            AddDigitChoice(digits, "0", "0", "zero", "cero");
+            AddDigitChoice(digits, "1", "1", "one", "uno");
+            AddDigitChoice(digits, "2", "2", "two", "dos");
+            AddDigitChoice(digits, "3", "3", "three", "tres");
+            AddDigitChoice(digits, "4", "4", "four", "cuatro");
+            AddDigitChoice(digits, "5", "5", "five", "cinco");
+            AddDigitChoice(digits, "6", "6", "six", "seis");
+            AddDigitChoice(digits, "7", "7", "seven", "siete");
+            AddDigitChoice(digits, "8", "8", "eight", "ocho");
+            AddDigitChoice(digits, "9", "9", "nine", "niner", "nueve");
+            return digits;
+        }
+
+        private void AddDigitChoice(Choices choices, string canonical, params string[] synonyms)
+        {
+            foreach (string synonym in synonyms)
+            {
+                if (string.IsNullOrWhiteSpace(synonym))
+                {
+                    continue;
+                }
+
+                GrammarBuilder builder = new GrammarBuilder
+                {
+                    Culture = speechRecognitionCulture
+                };
+                foreach (string part in synonym.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    builder.Append(part);
+                }
+
+                choices.Add(new SemanticResultValue(builder, canonical));
+            }
+        }
+
+        private SemanticResultValue CreateSemanticPhrase(string phrase, string canonicalValue)
+        {
+            GrammarBuilder builder = new GrammarBuilder
+            {
+                Culture = speechRecognitionCulture
+            };
+
+            foreach (string part in phrase.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                builder.Append(part);
+            }
+
+            return new SemanticResultValue(builder, canonicalValue);
+        }
+
+        private void PrepareCloseControlGrammar()
+        {
+            if (!speechRecognitionReady)
+            {
+                return;
+            }
+
+            try
+            {
+                oEscucha.UnloadAllGrammars();
+                oEscucha.LoadGrammar(BuildCloseControlGrammar());
+            }
+            catch (InvalidOperationException ex)
+            {
+                MessageBox.Show($"No fue posible cargar la gramática de interceptación: {ex.Message}", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private string GetSemanticValue(SemanticValue semantics, string key, string defaultValue = "")
+        {
+            if (semantics == null)
+            {
+                return defaultValue;
+            }
+
+            if (semantics.ContainsKey(key))
+            {
+                string value = semantics[key]?.Value?.ToString();
+                if (!string.IsNullOrEmpty(value))
+                {
+                    return value;
+                }
+            }
+
+            return defaultValue;
+        }
+
         private void Voz_CheckedChanged(object sender, EventArgs e)
         {
-            if (Voz.Checked == true) panel1.Enabled = true;
-            else panel1.Enabled = false;
+            if (!speechRecognitionReady)
+            {
+                panel1.Enabled = false;
+                panel1.Visible = false;
+                return;
+            }
+
+            panel1.Enabled = Voz.Checked;
+            panel1.Visible = Voz.Checked;
+
+            if (!Voz.Checked)
+            {
+                try
+                {
+                    oEscucha.RecognizeAsyncCancel();
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
 
         }
         private void Deteccion(object sender, SpeechRecognizedEventArgs e)
         {
-            progressBar1.Value = e.Result.Words.Count() * 10;
-            //Instruccion.Text = e.Result.Text;
-            frequencyout.Text = e.Result.Text;
+            if (!speechRecognitionReady)
+            {
+                return;
+            }
+
+            int progressValue = e.Result.Words.Count() * 10;
+            progressBar1.Value = Math.Max(progressBar1.Minimum, Math.Min(progressBar1.Maximum, progressValue));
+
+            string commit = GetSemanticValue(e.Result.Semantics, "commit");
+            string side = GetSemanticValue(e.Result.Semantics, "side");
+            string bearing = GetSemanticValue(e.Result.Semantics, "bearing1") + GetSemanticValue(e.Result.Semantics, "bearing2") + GetSemanticValue(e.Result.Semantics, "bearing3");
+            string angelsWord = GetSemanticValue(e.Result.Semantics, "angels", "ANGELS");
+            string altitude = GetSemanticValue(e.Result.Semantics, "altitude1") + GetSemanticValue(e.Result.Semantics, "altitude2");
+            string technique = GetSemanticValue(e.Result.Semantics, "technique", tecnica.Text);
+
+            if (string.IsNullOrWhiteSpace(commit) || string.IsNullOrWhiteSpace(side) || bearing.Length != 3 || altitude.Length == 0)
+            {
+                frequencyout.Text = e.Result.Text.ToUpperInvariant();
+                return;
+            }
+
+            string normalized = $"{interceptor.Text} {commit} {side} {bearing} {angelsWord} {altitude} {technique}";
+            frequencyout.Text = normalized.Trim();
         }
         private void bPTT_Click(object sender, EventArgs e)
         {
+            if (!speechRecognitionReady)
+            {
+                MessageBox.Show("El reconocimiento de voz no está disponible en este equipo.", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
 
-            oEscucha.SetInputToDefaultAudioDevice(); // selecciona la entrada de audio por defecto del sistema
+            if (!closecontrol.Checked)
+            {
+                MessageBox.Show("Active el modo CLOSE CONTROL para evaluar la fraseología por voz.", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
 
-
-            //------------------------------------------------------------------
-
-            Choices commit = new Choices();
-            Choices lado = new Choices();
-            Choices d1 = new Choices();
-            Choices d2 = new Choices();
-            Choices d3 = new Choices();
-            Choices altura = new Choices();
-            Choices a1 = new Choices();
-            Choices a2 = new Choices();
-            Choices tecnica = new Choices();
-
-            string[] digitos = new string[] { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }; // Guardo los digitos que se usaran en la pronunciacion del bearing
-
-            commit.Add(new string[] { "id", "kill" });              // Establezco las instrucciones que tendran la misma secuencia "gramatical"
-            lado.Add(new string[] { "left", "right" });
-            d1.Add(digitos);
-            d2.Add(digitos);
-            d3.Add(digitos);
-            altura.Add(new string[] { "angels" });
-            a1.Add(digitos);
-            a2.Add(digitos);
-            tecnica.Add(new string[] { "cut off", "stern" });
-
-            GrammarBuilder com_gb = new GrammarBuilder();
-
-            com_gb.Append(commit);
-            com_gb.Append(lado);
-            com_gb.Append(d1);
-            com_gb.Append(d2);
-            com_gb.Append(d3);
-            com_gb.Append(altura);
-            com_gb.Append(a1);
-            com_gb.Append(a2);
-            com_gb.Append(tecnica);
-
-            Grammar com_gramatica = new Grammar(com_gb);
-
-            //-----------------------------------------------------------------
-            oEscucha.LoadGrammar(com_gramatica); // carga el diccionario por defecto de reconocimiento de voz del pc (depende del lenguaje del windows)
-            //oEscucha.LoadGrammar(new DictationGrammar()); // carga el diccionario por defecto de reconocimiento de voz del pc (depende del lenguaje del windows)
-            oEscucha.SpeechRecognized += Deteccion; // se agrega el metodo deteccion al speechrecognized
-            oEscucha.RecognizeAsync(RecognizeMode.Multiple); // deteccion de varias voces
+            try
+            {
+                PrepareCloseControlGrammar();
+                oEscucha.RecognizeAsyncCancel();
+                oEscucha.SetInputToDefaultAudioDevice();
+                oEscucha.RecognizeAsync(RecognizeMode.Multiple);
+            }
+            catch (InvalidOperationException ex)
+            {
+                MessageBox.Show($"No se pudo iniciar el reconocimiento de voz: {ex.Message}", "Reconocimiento de voz", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
 
         }
         private void bEND_Click(object sender, EventArgs e)
         {
-            oEscucha.RecognizeAsyncStop();
+            if (!speechRecognitionReady)
+            {
+                return;
+            }
+
+            try
+            {
+                oEscucha.RecognizeAsyncCancel();
+                progressBar1.Value = 0;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (speechRecognitionReady && oEscucha != null)
+            {
+                try
+                {
+                    oEscucha.RecognizeAsyncCancel();
+                    oEscucha.Dispose();
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         // TECLAS----------------------------------------------
